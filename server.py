@@ -122,6 +122,80 @@ def _is_hk_stock(code: str) -> bool:
     return code.lower().startswith("hk") or (code.isdigit() and len(code) == 5)
 
 
+def _is_us_stock(code: str) -> bool:
+    """判断是否为美股代码"""
+    return code.isalpha() and code.isupper() and len(code) <= 5 and not code.startswith("HK")
+
+
+def _get_us_realtime(code: str) -> Optional[dict]:
+    """获取美股实时行情（腾讯股票）"""
+    url = f"http://qt.gtimg.cn/q=us{code}"
+    headers = {"Referer": "http://finance.qq.com"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=10)
+        resp.encoding = "gbk"
+        text = resp.text.strip()
+        if '="' not in text:
+            return None
+        raw = text.split('="')[1].rstrip('";')
+        parts = raw.split("~")
+        if len(parts) < 10:
+            return None
+        price = float(parts[3])
+        prev_close = float(parts[4])
+        change_pct = ((price - prev_close) / prev_close * 100) if prev_close else 0
+        return {
+            "name": parts[1],
+            "code": parts[2].split(".")[0],
+            "price": price,
+            "prev_close": prev_close,
+            "open": float(parts[5]),
+            "volume": float(parts[6]),
+            "high": float(parts[33]) if len(parts) > 33 else price,
+            "low": float(parts[34]) if len(parts) > 34 else price,
+            "change_pct": change_pct,
+        }
+    except Exception:
+        return None
+
+
+def _get_us_price(code: str, count: int = 10, frequency: str = "1d") -> Optional[pd.DataFrame]:
+    """获取美股K线数据（新浪财经）"""
+    import re
+    import json
+
+    # 新浪美股日线API
+    url = f"https://stock.finance.sina.com.cn/usstock/api/jsonp.php/callback/US_MinKService.getDailyK?symbol={code}&___qn=3"
+    headers = {"Referer": "https://finance.sina.com.cn"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=10)
+        text = resp.text
+        json_match = re.search(r'callback\((.*?)\)', text, re.DOTALL)
+        if not json_match:
+            return None
+        data = json.loads(json_match.group(1))
+        if not data:
+            return None
+        # 获取最近count条数据
+        recent = data[-count:]
+        rows = []
+        for k in recent:
+            rows.append({
+                "time": pd.to_datetime(k["d"]),
+                "open": float(k["o"]),
+                "close": float(k["c"]),
+                "high": float(k["h"]),
+                "low": float(k["l"]),
+                "volume": float(k["v"])
+            })
+        df = pd.DataFrame(rows)
+        df.set_index("time", inplace=True)
+        df.index.name = ""
+        return df
+    except Exception:
+        return None
+
+
 class Frequency(str, Enum):
     """K线周期"""
     MIN_1 = "1m"
@@ -368,16 +442,13 @@ async def ashare_search(keyword: str) -> str:
     }
 )
 async def ashare_get_quote(params: StockQuoteInput) -> str:
-    """获取股票的K线行情数据（A股+港股）。
+    """获取股票的K线行情数据（A股+港股+美股）。
 
     支持日线、周线、月线和分钟线（1m/5m/15m/30m/60m）。
 
-    A股代码格式:
-    - 通达信: sh000001 (上海), sz399006 (深圳)
-    - 聚宽: 600519.XSHG, 399006.XSHE
-
-    港股代码格式:
-    - hk00700 或 00700 (5位数字)
+    A股: sh600519, sz002594
+    港股: hk00700
+    美股: AAPL, TSLA, MSFT
 
     返回: Markdown格式的K线数据表格，包含开高低收和成交量。
     """
@@ -385,6 +456,8 @@ async def ashare_get_quote(params: StockQuoteInput) -> str:
     try:
         if _is_hk_stock(code):
             df = _get_hk_price(code, count=params.count, frequency=params.frequency.value)
+        elif _is_us_stock(code):
+            df = _get_us_price(code, count=params.count, frequency=params.frequency.value)
         else:
             df = get_price(
                 code=code,
@@ -426,6 +499,8 @@ async def ashare_batch_quote(params: StockMultiCodeInput) -> str:
         try:
             if _is_hk_stock(code):
                 df = _get_hk_price(code, count=max(params.count, 2), frequency=params.frequency.value)
+            elif _is_us_stock(code):
+                df = _get_us_price(code, count=max(params.count, 2), frequency=params.frequency.value)
             else:
                 df = get_price(
                     code=code,
@@ -465,12 +540,11 @@ async def ashare_batch_quote(params: StockMultiCodeInput) -> str:
     }
 )
 async def ashare_get_realtime(code: str) -> str:
-    """获取单只股票的最新实时价格（A股+港股）。
+    """获取单只股票的最新实时价格（A股+港股+美股）。
 
-    快速获取指定股票的当前价格，适合需要实时报价的场景。
-
-    A股: sh000001, sz399006, 600519.XSHG
-    港股: hk00700, 00700
+    A股: sh000001, sz399006
+    港股: hk00700
+    美股: AAPL, TSLA, MSFT
 
     返回: 股票的最新价、开盘价、最高价、最低价、成交量等实时数据。
     """
@@ -486,6 +560,20 @@ async def ashare_get_realtime(code: str) -> str:
                     f"- **最高价**: {rt['high']:.2f}\n"
                     f"- **最低价**: {rt['low']:.2f}\n"
                     f"- **成交量**: {rt['volume']:,.0f}\n"
+                )
+            return f"Error: 未获取到 {code} 的数据"
+        elif _is_us_stock(code):
+            rt = _get_us_realtime(code)
+            if rt:
+                return (
+                    f"### {code} 实时行情\n\n"
+                    f"- **名称**: {rt['name']}\n"
+                    f"- **最新价**: {rt['price']:.2f}\n"
+                    f"- **开盘价**: {rt['open']:.2f}\n"
+                    f"- **最高价**: {rt['high']:.2f}\n"
+                    f"- **最低价**: {rt['low']:.2f}\n"
+                    f"- **成交量**: {rt['volume']:,.0f}\n"
+                    f"- **涨跌幅**: {rt['change_pct']:.2f}%\n"
                 )
             return f"Error: 未获取到 {code} 的数据"
         else:
@@ -519,12 +607,10 @@ async def ashare_get_realtime(code: str) -> str:
     }
 )
 async def ashare_compare(codes: str, count: int = 5) -> str:
-    """对比多只股票的近期行情走势（A股+港股）。
-
-    同时获取多只股票的K线数据，方便对比分析。
+    """对比多只股票的近期行情走势（A股+港股+美股）。
 
     参数:
-    - codes: 逗号分隔的证券代码，如 sh000001,sz399006,hk00700
+    - codes: 逗号分隔的证券代码，如 sh000001,sz399006,hk00700,AAPL
     - count: 每只股票获取的K线数量
 
     返回: 每只股票的K线数据对比表格。
@@ -540,6 +626,8 @@ async def ashare_compare(codes: str, count: int = 5) -> str:
         try:
             if _is_hk_stock(code):
                 df = _get_hk_price(code, count=count, frequency="1d")
+            elif _is_us_stock(code):
+                df = _get_us_price(code, count=count, frequency="1d")
             else:
                 df = get_price(code=code, frequency="1d", count=count)
             if df is not None and not df.empty:
@@ -597,6 +685,8 @@ async def ashare_chart(code: str, count: int = 30, frequency: str = "1d") -> str
         # 获取数据
         if _is_hk_stock(code):
             df = _get_hk_price(code, count=count, frequency=frequency)
+        elif _is_us_stock(code):
+            df = _get_us_price(code, count=count, frequency=frequency)
         else:
             df = get_price(code=code, frequency=frequency, count=count)
 
@@ -614,6 +704,10 @@ async def ashare_chart(code: str, count: int = 30, frequency: str = "1d") -> str
         try:
             if _is_hk_stock(code):
                 rt = _get_hk_realtime(code)
+                if rt and rt.get('name'):
+                    stock_name = rt['name']
+            elif _is_us_stock(code):
+                rt = _get_us_realtime(code)
                 if rt and rt.get('name'):
                     stock_name = rt['name']
             else:
@@ -673,16 +767,27 @@ async def ashare_chart(code: str, count: int = 30, frequency: str = "1d") -> str
             ma10 = df['Close'].rolling(10).mean()
             add_plots.append(mpf.make_addplot(ma10, color='#ff66ff', width=1, label='MA10'))
 
-        fig, axes = mpf.plot(
-            df,
-            type='candle',
-            style=style,
-            title=title,
-            volume=True,
-            addplot=add_plots if add_plots else None,
-            figsize=(14, 8),
-            returnfig=True,
-        )
+        if add_plots:
+            fig, axes = mpf.plot(
+                df,
+                type='candle',
+                style=style,
+                title=title,
+                volume=True,
+                addplot=add_plots,
+                figsize=(14, 8),
+                returnfig=True,
+            )
+        else:
+            fig, axes = mpf.plot(
+                df,
+                type='candle',
+                style=style,
+                title=title,
+                volume=True,
+                figsize=(14, 8),
+                returnfig=True,
+            )
 
         # 设置中文标签
         axes[0].set_ylabel('价格', fontsize=11, color='#333333')
