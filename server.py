@@ -210,7 +210,7 @@ def _get_freq_label(freq: str) -> str:
 
 
 def _search_stocks_sina(keyword: str) -> list:
-    """通过新浪财经API搜索股票"""
+    """通过新浪财经API搜索A股"""
     url = f"http://suggest3.sinajs.cn/suggest/type=11,12&key={keyword}"
     headers = {"Referer": "http://finance.sina.com.cn"}
     try:
@@ -219,31 +219,89 @@ def _search_stocks_sina(keyword: str) -> list:
         text = resp.text.strip()
         if not text or '="' not in text:
             return []
-        # 解析: var suggestvalue="名称,类型,代码,完整代码,...";
         raw = text.split('="')[1].rstrip('";')
         items = raw.split(";")
         results = []
         for item in items:
             parts = item.split(",")
             if len(parts) >= 9:
-                name = parts[4] or parts[0]  # 名称(parts[4]更准确)
-                code_full = parts[3]  # sh600519
-                market_id = parts[8]  # 1=上海, 51=深圳
-                # 转换为统一格式
+                name = parts[4] or parts[0]
+                code_full = parts[3]
+                market_id = parts[8]
                 if code_full.startswith("sh"):
-                    code_jq = code_full[2:] + ".XSHG"
+                    code_display = f"sh{code_full[2:]}"
+                    market = "上海"
                 elif code_full.startswith("sz"):
-                    code_jq = code_full[2:] + ".XSHE"
+                    code_display = f"sz{code_full[2:]}"
+                    market = "深圳"
                 else:
-                    code_jq = code_full
-                market = "上海" if market_id == "1" else "深圳"
+                    code_display = code_full
+                    market = "未知"
                 results.append({
                     "name": name,
-                    "code": code_full,
-                    "code_jq": code_jq,
+                    "code": code_display,
                     "market": market
                 })
-        return results[:20]
+        return results[:10]
+    except Exception:
+        return []
+
+
+def _search_stocks_eastmoney(keyword: str) -> list:
+    """通过东方财富API搜索股票（A股+港股+美股）"""
+    url = f"https://searchapi.eastmoney.com/api/suggest/get?input={keyword}&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=30"
+    try:
+        resp = requests.get(url, timeout=5)
+        data = resp.json()
+        items = data.get("QuotationCodeTable", {}).get("Data", [])
+
+        results = []
+        for item in items:
+            code = item.get("Code", "")
+            name = item.get("Name", "")
+            market_code = item.get("JYS", "")
+            classify = item.get("Classify", "")
+
+            # 只保留股票
+            if classify not in ("HK", "UsStock", "AStock", "OTCBB"):
+                continue
+
+            # 过滤港股期权/权证（代码以1开头的5位数）
+            if market_code == "HK" and code.startswith("1") and len(code) == 5:
+                continue
+
+            # 过滤美股债券（名称含Notes）
+            if "Notes" in name or "Bond" in name:
+                continue
+
+            # 格式化代码和市场
+            if classify == "AStock":
+                # A股：JYS=2是上海，JYS=6是深圳
+                if market_code == "2":
+                    code_display = f"sh{code}"
+                    market = "上海"
+                elif market_code == "6":
+                    code_display = f"sz{code}"
+                    market = "深圳"
+                else:
+                    code_display = code
+                    market = "A股"
+            elif market_code == "HK":
+                code_display = f"hk{code}"
+                market = "香港"
+            elif classify in ("UsStock", "OTCBB"):
+                code_display = code
+                market = "美股"
+            else:
+                code_display = code
+                market = market_code
+
+            results.append({
+                "name": name,
+                "code": code_display,
+                "market": market
+            })
+        return results[:15]
     except Exception:
         return []
 
@@ -274,9 +332,18 @@ async def ashare_search(keyword: str) -> str:
         return "Error: 请输入搜索关键词"
 
     kw = keyword.strip()
+    # 同时搜索A股(新浪)和港股美股(东方财富)，合并去重
     a_results = _search_stocks_sina(kw)
-    hk_results = _search_hk_stocks(kw)
-    results = a_results + hk_results
+    hk_us_results = _search_stocks_eastmoney(kw)
+    all_results = a_results + hk_us_results
+
+    # 去重：按代码去重
+    seen_codes = set()
+    results = []
+    for r in all_results:
+        if r["code"] not in seen_codes:
+            seen_codes.add(r["code"])
+            results.append(r)
 
     if not results:
         return f"未找到与 '{kw}' 相关的股票"
