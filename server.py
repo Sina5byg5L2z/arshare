@@ -552,5 +552,167 @@ async def ashare_compare(codes: str, count: int = 5) -> str:
     return "\n\n---\n\n".join(sections)
 
 
+@mcp.tool(
+    name="ashare_chart",
+    annotations={
+        "title": "生成股票K线图",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": True
+    }
+)
+async def ashare_chart(code: str, count: int = 30, frequency: str = "1d") -> str:
+    """生成股票K线图并上传到图床，返回图片链接。
+
+    支持A股和港股，可选K线周期和数量。
+
+    参数:
+    - code: 证券代码，如 sh000001, sz002594, hk00700
+    - count: K线数量（默认30）
+    - frequency: 周期，1d/1w/1M/5m/15m/30m/60m（默认1d）
+
+    返回: 图片链接。
+    """
+    import io
+    import base64
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import matplotlib.font_manager as fm
+    import mplfinance as mpf
+
+    # 设置中文字体
+    font_path = None
+    for f in fm.fontManager.ttflist:
+        if 'SimHei' in f.name or 'Microsoft YaHei' in f.name:
+            font_path = f.fname
+            break
+    if font_path:
+        prop = fm.FontProperties(fname=font_path)
+        plt.rcParams['font.family'] = prop.get_name()
+    plt.rcParams['axes.unicode_minus'] = False
+
+    try:
+        # 获取数据
+        if _is_hk_stock(code):
+            df = _get_hk_price(code, count=count, frequency=frequency)
+        else:
+            df = get_price(code=code, frequency=frequency, count=count)
+
+        if df is None or df.empty:
+            return f"Error: 未获取到 {code} 的数据"
+
+        # mplfinance 需要列名首字母大写
+        df = df.rename(columns={
+            'open': 'Open', 'high': 'High', 'low': 'Low',
+            'close': 'Close', 'volume': 'Volume'
+        })
+
+        # 获取股票名称
+        stock_name = code
+        try:
+            if _is_hk_stock(code):
+                rt = _get_hk_realtime(code)
+                if rt and rt.get('name'):
+                    stock_name = rt['name']
+            else:
+                search_url = f"http://suggest3.sinajs.cn/suggest/type=11,12&key={code}"
+                resp = requests.get(search_url, headers={"Referer": "http://finance.sina.com.cn"}, timeout=3)
+                resp.encoding = "gbk"
+                text = resp.text.strip()
+                if '="' in text:
+                    raw = text.split('="')[1].rstrip('";')
+                    parts = raw.split(",")
+                    if len(parts) >= 5 and parts[4]:
+                        stock_name = parts[4]
+        except Exception:
+            pass
+
+        freq_label = _get_freq_label(frequency)
+        title = f'{stock_name}({code}) {freq_label} K线图'
+
+        # 自定义样式 - 全白背景
+        mc = mpf.make_marketcolors(
+            up='#ef5350', down='#26a69a',
+            edge={'up': '#ef5350', 'down': '#26a69a'},
+            wick={'up': '#ef5350', 'down': '#26a69a'},
+            volume={'up': '#ef535099', 'down': '#26a69a99'},
+            ohlc='i',
+        )
+        style = mpf.make_mpf_style(
+            marketcolors=mc,
+            figcolor='white',
+            facecolor='white',
+            edgecolor='#cccccc',
+            gridcolor='#e8e8e8',
+            gridstyle='-',
+            rc={
+                'font.size': 11,
+                'font.family': 'SimHei',
+                'axes.labelcolor': '#222222',
+                'axes.edgecolor': '#999999',
+                'xtick.color': '#333333',
+                'ytick.color': '#333333',
+                'axes.titlesize': 16,
+                'axes.titleweight': 'bold',
+                'axes.titlecolor': '#111111',
+                'figure.facecolor': 'white',
+            }
+        )
+
+        # 保存到内存
+        buf = io.BytesIO()
+
+        # 添加均线
+        add_plots = []
+        if len(df) >= 5:
+            ma5 = df['Close'].rolling(5).mean()
+            add_plots.append(mpf.make_addplot(ma5, color='#ffaa00', width=1, label='MA5'))
+        if len(df) >= 10:
+            ma10 = df['Close'].rolling(10).mean()
+            add_plots.append(mpf.make_addplot(ma10, color='#ff66ff', width=1, label='MA10'))
+
+        fig, axes = mpf.plot(
+            df,
+            type='candle',
+            style=style,
+            title=title,
+            volume=True,
+            addplot=add_plots if add_plots else None,
+            figsize=(14, 8),
+            returnfig=True,
+        )
+
+        # 设置中文标签
+        axes[0].set_ylabel('价格', fontsize=11, color='#333333')
+        axes[2].set_ylabel('成交量', fontsize=11, color='#333333')
+
+        fig.savefig(buf, format='png', dpi=150, bbox_inches='tight', facecolor='white', edgecolor='none')
+        buf.seek(0)
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+
+        # 上传到图床
+        img_b64 = base64.b64encode(buf.read()).decode()
+        upload_url = 'https://freeimage.host/api/1/upload'
+        data = {
+            'key': '6d207e02198a847aa98d0a2a901485a5',
+            'source': img_b64,
+            'format': 'json'
+        }
+        resp = requests.post(upload_url, data=data, timeout=30)
+        result = resp.json()
+
+        if result.get('status_code') == 200:
+            img_url = result['image']['url']
+            return f"### {code} K线图\n\n![K线图]({img_url})\n\n**图片链接**: {img_url}"
+        else:
+            return f"Error: 图片上传失败 - {result.get('error', {}).get('message', '未知错误')}"
+
+    except Exception as e:
+        return f"Error: 生成图表失败 - {type(e).__name__}: {str(e)}"
+
+
 if __name__ == "__main__":
     mcp.run()
