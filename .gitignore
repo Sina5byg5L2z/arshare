@@ -79,3 +79,6 @@ Thumbs.db
 *.svg
 test_*.png
 test_*.jpg
+
+# MiMoCode
+.mimocode/
