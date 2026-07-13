@@ -876,9 +876,26 @@ async def ashare_chart(code: str, count: int = 30, frequency: str = "1d") -> str
                 returnfig=True,
             )
 
-        # 设置中文标签
+        # 设置中文标签和x轴时间格式
         axes[0].set_ylabel('价格', fontsize=11, color='#333333')
         axes[2].set_ylabel('成交量', fontsize=11, color='#333333')
+
+        # 用FuncFormatter正确显示时间
+        date_index = df.index
+        def format_date(x, pos):
+            idx = int(round(x))
+            if 0 <= idx < len(date_index):
+                dt = date_index[idx]
+                if frequency in ("1m", "5m", "15m", "30m", "60m"):
+                    return dt.strftime('%Y-%m-%d %H:%M')
+                else:
+                    return dt.strftime('%Y-%m-%d')
+            return ''
+
+        import matplotlib.ticker as ticker
+        axes[0].xaxis.set_major_formatter(ticker.FuncFormatter(format_date))
+        axes[2].xaxis.set_major_formatter(ticker.FuncFormatter(format_date))
+        fig.autofmt_xdate(rotation=30)
 
         fig.savefig(buf, format='png', dpi=150, bbox_inches='tight', facecolor='white', edgecolor='none')
         buf.seek(0)
