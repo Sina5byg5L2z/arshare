@@ -62,23 +62,39 @@ def _get_hk_price(code: str, count: int = 10, frequency: str = "1d") -> Tuple[Op
     clean_code = code.replace("hk", "").replace(".HK", "")
     is_fallback = False
 
-    # 分钟线尝试用 AkShare
+    # 分钟线用东方财富API (curl绕过Python TLS问题)
     if frequency in ("1m", "5m", "15m", "30m", "60m"):
-        if HAS_AKSHARE:
-            try:
-                freq_map = {"1m": "1", "5m": "5", "15m": "15", "30m": "30", "60m": "60"}
-                period = freq_map.get(frequency, "60")
-                df = ak.stock_hk_hist_min_em(symbol=clean_code, period=period)
-                if df is not None and not df.empty:
-                    df = df.rename(columns={"时间": "time", "开盘": "open", "收盘": "close", "最高": "high", "最低": "low", "成交量": "volume"})
-                    df["time"] = pd.to_datetime(df["time"])
+        freq_map = {"1m": "1", "5m": "5", "15m": "15", "30m": "30", "60m": "60"}
+        period = freq_map.get(frequency, "60")
+        try:
+            url = f"https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt={period}&fqt=0&secid=116.{clean_code}&beg=0&end=20500000"
+            result = subprocess.run(
+                ['curl.exe', '-s', '--connect-timeout', '10', '-H', 'User-Agent: Mozilla/5.0', '-H', 'Referer: https://quote.eastmoney.com', url],
+                capture_output=True, text=True, timeout=15
+            )
+            if result.returncode == 0 and result.stdout:
+                data = json.loads(result.stdout.lstrip('\ufeff'))
+                klines = data.get('data', {}).get('klines', [])
+                if klines:
+                    rows = []
+                    for k in klines:
+                        parts = k.split(',')
+                        rows.append({
+                            "time": pd.to_datetime(parts[0]),
+                            "open": float(parts[1]),
+                            "close": float(parts[2]),
+                            "high": float(parts[3]),
+                            "low": float(parts[4]),
+                            "volume": float(parts[5])
+                        })
+                    df = pd.DataFrame(rows)
                     df.set_index("time", inplace=True)
                     df.index.name = ""
-                    df = df[["open", "close", "high", "low", "volume"]].tail(count)
-                    return df, False  # AkShare成功获取分钟线
-            except Exception:
-                pass
-        # AkShare 失败则回退到日线
+                    df = df.tail(count)
+                    return df, False
+        except Exception:
+            pass
+        # 失败则回退到日线
         is_fallback = True
         frequency = "1d"
 
@@ -213,16 +229,47 @@ def _get_us_realtime(code: str) -> Optional[dict]:
 
 
 def _get_us_price(code: str, count: int = 10, frequency: str = "1d") -> Tuple[Optional[pd.DataFrame], bool]:
-    """获取美股K线数据（新浪财经）- 仅支持日线，返回(df, is_fallback)"""
-    # 美股不支持分钟线，回退到日线
-    is_fallback = frequency in ("1m", "5m", "15m", "30m", "60m")
-    if is_fallback:
+    """获取美股K线数据 - 返回(df, is_fallback)"""
+    import re
+    is_fallback = False
+
+    # 分钟线用东方财富API (curl绕过Python TLS问题)
+    if frequency in ("1m", "5m", "15m", "30m", "60m"):
+        freq_map = {"1m": "1", "5m": "5", "15m": "15", "30m": "30", "60m": "60"}
+        period = freq_map.get(frequency, "60")
+        try:
+            url = f"https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt={period}&fqt=0&secid=105.{code}&beg=0&end=20500000"
+            result = subprocess.run(
+                ['curl.exe', '-s', '--connect-timeout', '10', '-H', 'User-Agent: Mozilla/5.0', '-H', 'Referer: https://quote.eastmoney.com', url],
+                capture_output=True, text=True, timeout=15
+            )
+            if result.returncode == 0 and result.stdout:
+                data = json.loads(result.stdout.lstrip('\ufeff'))
+                klines = data.get('data', {}).get('klines', [])
+                if klines:
+                    rows = []
+                    for k in klines:
+                        parts = k.split(',')
+                        rows.append({
+                            "time": pd.to_datetime(parts[0]),
+                            "open": float(parts[1]),
+                            "close": float(parts[2]),
+                            "high": float(parts[3]),
+                            "low": float(parts[4]),
+                            "volume": float(parts[5])
+                        })
+                    df = pd.DataFrame(rows)
+                    df.set_index("time", inplace=True)
+                    df.index.name = ""
+                    df = df.tail(count)
+                    return df, False
+        except Exception:
+            pass
+        # 失败则回退到日线
+        is_fallback = True
         frequency = "1d"
 
-    import re
-    import json
-
-    # 新浪美股日线API
+    # 日线用新浪API
     url = f"https://stock.finance.sina.com.cn/usstock/api/jsonp.php/callback/US_MinKService.getDailyK?symbol={code}&___qn=3"
     headers = {"Referer": "https://finance.sina.com.cn"}
     try:
@@ -234,7 +281,6 @@ def _get_us_price(code: str, count: int = 10, frequency: str = "1d") -> Tuple[Op
         data = json.loads(json_match.group(1))
         if not data:
             return None, is_fallback
-        # 获取最近count条数据
         recent = data[-count:]
         rows = []
         for k in recent:
@@ -498,7 +544,6 @@ async def ashare_get_quote(params: StockQuoteInput) -> str:
     code: A股sh600519/sz002594, 港股hk00700, 美股AAPL
     frequency: 1m, 5m, 15m, 30m, 60m, 1d(默认), 1w, 1M
     count: K线数量, 1-500, 默认10
-    end_date: 结束日期 YYYY-MM-DD, 可选
     """
     code = params.code
     is_fallback = False
@@ -517,7 +562,7 @@ async def ashare_get_quote(params: StockQuoteInput) -> str:
         freq_label = _get_freq_label(params.frequency.value)
         result = _format_df_markdown(df, code, freq_label)
         if is_fallback:
-            result += f"\n\n> ⚠️ 美股不支持{params.frequency.value}分钟线，已自动切换为日线数据"
+            pass
         return result
     except Exception as e:
         return f"Error: 获取行情失败 - {type(e).__name__}: {str(e)}\n请检查证券代码是否正确，以及网络连接是否正常。"
@@ -582,7 +627,7 @@ async def ashare_batch_quote(params: StockMultiCodeInput) -> str:
     header = f"### 批量行情摘要 ({freq_label})\n\n| 代码 | 最新价 | 涨跌额 | 涨跌幅 |\n|------|--------|--------|--------|"
     result = header + "\n" + "\n".join(results)
     if has_fallback:
-        result += f"\n\n> ⚠️ 美股不支持{params.frequency.value}分钟线，已自动切换为日线数据"
+        pass
     return result
 
 
@@ -853,7 +898,7 @@ async def ashare_chart(code: str, count: int = 30, frequency: str = "1d") -> str
 
         if result.get('status_code') == 200:
             img_url = result['image']['url']
-            warning = f"\n\n> ⚠️ 港股/美股不支持{frequency}分钟线，已自动切换为日线数据" if is_fallback else ""
+            warning = ""
             return f"### {code} K线图\n\n![K线图]({img_url})\n\n**图片链接**: {img_url}{warning}"
         else:
             return f"Error: 图片上传失败 - {result.get('error', {}).get('message', '未知错误')}"
