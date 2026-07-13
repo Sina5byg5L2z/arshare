@@ -7,11 +7,11 @@ A股/港股/美股股票行情数据 MCP Server，基于 [Ashare](https://github
 | 工具 | 功能 | 市场 |
 |------|------|------|
 | `ashare_search` | 按名称/代码搜索股票 | A股+港股+美股 |
-| `ashare_get_quote` | 获取K线行情数据 | A股+港股 |
-| `ashare_batch_quote` | 批量获取行情摘要 | A股+港股 |
-| `ashare_get_realtime` | 获取实时价格 | A股+港股 |
-| `ashare_compare` | 多股票行情对比 | A股+港股 |
-| `ashare_chart` | 生成K线图并返回图片链接 | A股+港股 |
+| `ashare_get_quote` | 获取K线行情数据 | A股+港股+美股 |
+| `ashare_batch_quote` | 批量获取行情摘要 | A股+港股+美股 |
+| `ashare_get_realtime` | 获取实时价格 | A股+港股+美股 |
+| `ashare_compare` | 多股票行情对比 | A股+港股+美股 |
+| `ashare_chart` | 生成K线图并返回图片链接 | A股+港股+美股 |
 
 ## 安装
 
@@ -20,7 +20,7 @@ cd ashare_mcp
 pip install -r requirements.txt
 ```
 
-依赖：`mcp`, `pandas`, `requests`, `pydantic`, `matplotlib`
+依赖：`mcp`, `pandas`, `requests`, `pydantic`, `matplotlib`, `mplfinance`, `akshare`
 
 ## 启动
 
@@ -270,7 +270,7 @@ ashare_chart(code="hk00700", count=60, frequency="1w")
 |------|---------|----------|------|
 | A股 | 新浪财经（主）/ 腾讯股票（备） | 新浪财经 | 新浪财经 |
 | 港股 | 腾讯股票 | 腾讯股票 | 东方财富 |
-| 美股 | - | - | 东方财富 |
+| 美股 | AkShare | AkShare | 东方财富 |
 
 图床：freeimage.host（免费，无需API Key）
 
@@ -306,5 +306,29 @@ ashare_mcp/
 ├── server.py          # MCP Server 主文件（6个工具）
 ├── Ashare.py          # Ashare 行情库（A股数据源）
 ├── requirements.txt   # Python 依赖
-└── README.md          # 本文档
+├── start.bat          # Windows 启动脚本（自动安装依赖）
+├── README.md          # 本文档
+└── .gitignore         # Git 忽略规则
 ```
+
+## 开发说明
+
+### 依赖自动安装
+
+server.py 包含自动依赖安装逻辑，启动时会检查并安装缺失的依赖包。
+
+### 数据源
+
+- **A股**: 使用 Ashare 库（基于新浪财经）
+- **港股**: 使用东方财富 API + 腾讯股票 API
+- **美股**: 使用 AkShare 库
+- **搜索**: 使用新浪财经（A股）+ 东方财富（港股/美股）
+
+### 图表生成
+
+使用 matplotlib + mplfinance 生成专业K线图，支持：
+- 深色主题
+- 涨跌颜色（红涨绿跌）
+- 均线（MA5、MA10）
+- 成交量柱状图
+- 自动上传到图床
