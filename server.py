@@ -12,7 +12,7 @@ import sys
 
 def _ensure_deps():
     """检查并自动安装缺失的依赖"""
-    required = ['mcp', 'pandas', 'requests', 'pydantic', 'matplotlib', 'mplfinance', 'akshare']
+    required = ['mcp', 'pandas', 'requests', 'pydantic', 'matplotlib', 'mplfinance']
     missing = []
     for pkg in required:
         try:
@@ -451,14 +451,8 @@ def _search_stocks_eastmoney(keyword: str) -> list:
     }
 )
 async def ashare_search(keyword: str) -> str:
-    """根据关键词搜索股票（A股+港股），返回匹配的股票代码和名称。
-
-    支持按股票名称、代码进行模糊搜索。例如搜索"茅台"、"腾讯"、"00700"等。
-
-    参数:
-    - keyword: 搜索关键词，可以是股票名称或代码
-
-    返回: 匹配的股票列表，包含名称、代码、市场信息。
+    """搜索股票（A股+港股+美股），返回匹配的代码和名称。
+    例: keyword="茅台", keyword="00700", keyword="AAPL"
     """
     if not keyword or not keyword.strip():
         return "Error: 请输入搜索关键词"
@@ -500,15 +494,11 @@ async def ashare_search(keyword: str) -> str:
     }
 )
 async def ashare_get_quote(params: StockQuoteInput) -> str:
-    """获取股票的K线行情数据（A股+港股+美股）。
-
-    支持日线、周线、月线和分钟线（1m/5m/15m/30m/60m）。
-
-    A股: sh600519, sz002594
-    港股: hk00700
-    美股: AAPL, TSLA, MSFT
-
-    返回: Markdown格式的K线数据表格，包含开高低收和成交量。
+    """获取K线行情数据。
+    code: A股sh600519/sz002594, 港股hk00700, 美股AAPL
+    frequency: 1m, 5m, 15m, 30m, 60m, 1d(默认), 1w, 1M
+    count: K线数量, 1-500, 默认10
+    end_date: 结束日期 YYYY-MM-DD, 可选
     """
     code = params.code
     is_fallback = False
@@ -527,7 +517,7 @@ async def ashare_get_quote(params: StockQuoteInput) -> str:
         freq_label = _get_freq_label(params.frequency.value)
         result = _format_df_markdown(df, code, freq_label)
         if is_fallback:
-            result += f"\n\n> ⚠️ 港股/美股不支持{params.frequency.value}分钟线，已自动切换为日线数据"
+            result += f"\n\n> ⚠️ 美股不支持{params.frequency.value}分钟线，已自动切换为日线数据"
         return result
     except Exception as e:
         return f"Error: 获取行情失败 - {type(e).__name__}: {str(e)}\n请检查证券代码是否正确，以及网络连接是否正常。"
@@ -544,13 +534,10 @@ async def ashare_get_quote(params: StockQuoteInput) -> str:
     }
 )
 async def ashare_batch_quote(params: StockMultiCodeInput) -> str:
-    """批量获取多只股票的最新行情摘要（A股+港股）。
-
-    传入逗号分隔的证券代码列表，返回每只股票的最新价格和涨跌幅。
-
-    示例: sh000001,sz399006,hk00700
-
-    返回: 每只股票的最新价、涨跌额、涨跌幅等摘要信息。
+    """批量获取多只股票最新行情摘要（A股+港股+美股）。
+    codes: 逗号分隔的代码, 如 sh600519,hk00700,AAPL
+    frequency: 1m, 5m, 15m, 30m, 60m, 1d(默认), 1w, 1M
+    count: 每只股票K线数量, 1-100, 默认5
     """
     codes = [c.strip() for c in params.codes.split(",") if c.strip()]
     if not codes:
@@ -595,7 +582,7 @@ async def ashare_batch_quote(params: StockMultiCodeInput) -> str:
     header = f"### 批量行情摘要 ({freq_label})\n\n| 代码 | 最新价 | 涨跌额 | 涨跌幅 |\n|------|--------|--------|--------|"
     result = header + "\n" + "\n".join(results)
     if has_fallback:
-        result += f"\n\n> ⚠️ 港股/美股不支持{params.frequency.value}分钟线，已自动切换为日线数据"
+        result += f"\n\n> ⚠️ 美股不支持{params.frequency.value}分钟线，已自动切换为日线数据"
     return result
 
 
@@ -610,13 +597,8 @@ async def ashare_batch_quote(params: StockMultiCodeInput) -> str:
     }
 )
 async def ashare_get_realtime(code: str) -> str:
-    """获取单只股票的最新实时价格（A股+港股+美股）。
-
-    A股: sh000001, sz399006
-    港股: hk00700
-    美股: AAPL, TSLA, MSFT
-
-    返回: 股票的最新价、开盘价、最高价、最低价、成交量等实时数据。
+    """获取股票实时价格（A股+港股+美股）。
+    code: A股sh600519, 港股hk00700, 美股AAPL
     """
     try:
         if _is_hk_stock(code):
@@ -677,13 +659,8 @@ async def ashare_get_realtime(code: str) -> str:
     }
 )
 async def ashare_compare(codes: str, count: int = 5) -> str:
-    """对比多只股票的近期行情走势（A股+港股+美股）。
-
-    参数:
-    - codes: 逗号分隔的证券代码，如 sh000001,sz399006,hk00700,AAPL
-    - count: 每只股票获取的K线数量
-
-    返回: 每只股票的K线数据对比表格。
+    """对比多只股票近期行情（A股+港股+美股），仅日线。
+    codes: 逗号分隔的代码，如 sh600519,hk00700,AAPL
     """
     code_list = [c.strip() for c in codes.split(",") if c.strip()]
     if not code_list:
@@ -721,16 +698,10 @@ async def ashare_compare(codes: str, count: int = 5) -> str:
     }
 )
 async def ashare_chart(code: str, count: int = 30, frequency: str = "1d") -> str:
-    """生成股票K线图并上传到图床，返回图片链接。
-
-    支持A股和港股，可选K线周期和数量。
-
-    参数:
-    - code: 证券代码，如 sh000001, sz002594, hk00700
-    - count: K线数量（默认30）
-    - frequency: 周期，1d/1w/1M/5m/15m/30m/60m（默认1d）
-
-    返回: 图片链接。
+    """生成K线图并返回图片链接。
+    code: A股sh600519, 港股hk00700, 美股AAPL
+    count: K线数量, 1-500, 默认30
+    frequency: 1m, 5m, 15m, 30m, 60m, 1d(默认), 1w, 1M
     """
     import io
     import base64
