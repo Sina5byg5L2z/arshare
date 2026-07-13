@@ -20,17 +20,15 @@ def _ensure_deps():
         except ImportError:
             missing.append(pkg)
     if missing:
-        # 尝试用当前 Python 的 pip
         try:
             subprocess.check_call([sys.executable, '-m', 'pip', 'install'] + missing,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
-            # 如果当前 Python 没有 pip，尝试用系统 Python
             try:
-                subprocess.check_call(['pip', 'install'] + missing,
+                subprocess.check_call(['uv', 'pip', 'install', '--python', sys.executable] + missing,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except Exception:
-                pass  # 静默失败
+                pass
 
 _ensure_deps()
 
