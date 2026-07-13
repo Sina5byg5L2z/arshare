@@ -6,6 +6,34 @@ Ashare MCP Server - A股股票行情数据接口
 数据来源：新浪财经 + 腾讯股票（双核心自动切换）
 """
 
+# 自动安装依赖
+import subprocess
+import sys
+
+def _ensure_deps():
+    """检查并自动安装缺失的依赖"""
+    required = ['mcp', 'pandas', 'requests', 'pydantic', 'matplotlib', 'mplfinance', 'akshare']
+    missing = []
+    for pkg in required:
+        try:
+            __import__(pkg)
+        except ImportError:
+            missing.append(pkg)
+    if missing:
+        # 尝试用当前 Python 的 pip
+        try:
+            subprocess.check_call([sys.executable, '-m', 'pip', 'install'] + missing,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            # 如果当前 Python 没有 pip，尝试用系统 Python
+            try:
+                subprocess.check_call(['pip', 'install'] + missing,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass  # 静默失败
+
+_ensure_deps()
+
 import json
 import re
 import datetime
@@ -19,22 +47,45 @@ from mcp.server.fastmcp import FastMCP
 
 from Ashare import get_price
 
+# AkShare 数据源
+try:
+    import akshare as ak
+    HAS_AKSHARE = True
+except ImportError:
+    HAS_AKSHARE = False
+
 # Initialize MCP server
 mcp = FastMCP("ashare_mcp")
 
 # ======================== HK Stock Support ========================
 
 def _get_hk_price(code: str, count: int = 10, frequency: str = "1d") -> Tuple[Optional[pd.DataFrame], bool]:
-    """获取港股K线数据（腾讯股票）- 仅支持日线/周线/月线，返回(df, is_fallback)"""
-    # 港股不支持分钟线，回退到日线
-    is_fallback = frequency in ("1m", "5m", "15m", "30m", "60m")
-    if is_fallback:
+    """获取港股K线数据 - 返回(df, is_fallback)"""
+    clean_code = code.replace("hk", "").replace(".HK", "")
+    is_fallback = False
+
+    # 分钟线尝试用 AkShare
+    if frequency in ("1m", "5m", "15m", "30m", "60m"):
+        if HAS_AKSHARE:
+            try:
+                freq_map = {"1m": "1", "5m": "5", "15m": "15", "30m": "30", "60m": "60"}
+                period = freq_map.get(frequency, "60")
+                df = ak.stock_hk_hist_min_em(symbol=clean_code, period=period)
+                if df is not None and not df.empty:
+                    df = df.rename(columns={"时间": "time", "开盘": "open", "收盘": "close", "最高": "high", "最低": "low", "成交量": "volume"})
+                    df["time"] = pd.to_datetime(df["time"])
+                    df.set_index("time", inplace=True)
+                    df.index.name = ""
+                    df = df[["open", "close", "high", "low", "volume"]].tail(count)
+                    return df, False  # AkShare成功获取分钟线
+            except Exception:
+                pass
+        # AkShare 失败则回退到日线
+        is_fallback = True
         frequency = "1d"
 
-    clean_code = code.replace("hk", "").replace(".HK", "")
+    # 日线/周线/月线用腾讯API
     symbol = f"hk{clean_code}"
-
-    # 腾讯K线API
     unit = "week" if frequency == "1w" else "month" if frequency == "1M" else "day"
     url = f"http://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},{unit},,,{count},qfq"
     headers = {"Referer": "http://finance.qq.com"}
@@ -47,7 +98,6 @@ def _get_hk_price(code: str, count: int = 10, frequency: str = "1d") -> Tuple[Op
         klines = stock_data.get(f"qfq{unit}") or stock_data.get(unit, [])
         if not klines:
             return None, is_fallback
-        # 解析K线数据
         rows = []
         for k in klines:
             rows.append({
