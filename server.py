@@ -67,7 +67,7 @@ def _get_hk_price(code: str, count: int = 10, frequency: str = "1d") -> Tuple[Op
         freq_map = {"1m": "1", "5m": "5", "15m": "15", "30m": "30", "60m": "60"}
         period = freq_map.get(frequency, "60")
         try:
-            url = f"https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt={period}&fqt=0&secid=116.{clean_code}&beg=0&end=20500000"
+            url = f"https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt={period}&fqt=0&secid=128.{clean_code}&beg=0&end=20500000"
             result = subprocess.run(
                 ['curl.exe', '-s', '--connect-timeout', '10', '-H', 'User-Agent: Mozilla/5.0', '-H', 'Referer: https://quote.eastmoney.com', url],
                 capture_output=True, text=True, timeout=15
@@ -562,7 +562,7 @@ async def ashare_get_quote(params: StockQuoteInput) -> str:
         freq_label = _get_freq_label(params.frequency.value)
         result = _format_df_markdown(df, code, freq_label)
         if is_fallback:
-            pass
+            result += "\n\n⚠️ 注意: 分钟线数据获取失败，已回退到日线数据"
         return result
     except Exception as e:
         return f"Error: 获取行情失败 - {type(e).__name__}: {str(e)}\n请检查证券代码是否正确，以及网络连接是否正常。"
@@ -627,7 +627,7 @@ async def ashare_batch_quote(params: StockMultiCodeInput) -> str:
     header = f"### 批量行情摘要 ({freq_label})\n\n| 代码 | 最新价 | 涨跌额 | 涨跌幅 |\n|------|--------|--------|--------|"
     result = header + "\n" + "\n".join(results)
     if has_fallback:
-        pass
+        result += "\n\n⚠️ 注意: 部分股票分钟线数据获取失败，已回退到日线数据"
     return result
 
 
@@ -915,7 +915,7 @@ async def ashare_chart(code: str, count: int = 30, frequency: str = "1d") -> str
 
         if result.get('status_code') == 200:
             img_url = result['image']['url']
-            warning = ""
+            warning = "\n\n⚠️ 注意: 分钟线数据获取失败，已回退到日线数据" if is_fallback else ""
             return f"### {code} K线图\n\n![K线图]({img_url})\n\n**图片链接**: {img_url}{warning}"
         else:
             return f"Error: 图片上传失败 - {result.get('error', {}).get('message', '未知错误')}"
