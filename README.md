@@ -1,6 +1,6 @@
 # Ashare MCP Server
 
-A股/港股/美股股票行情数据 MCP Server，基于 [Ashare](https://github.com/mpquant/Ashare) 封装，支持搜索、K线、实时行情、多股票对比。
+A股/港股/美股股票行情数据 MCP Server，基于 [Ashare](https://github.com/mpquant/Ashare) 封装，支持搜索、K线、实时行情、多股票对比、K线图生成。
 
 ## 功能概览
 
@@ -65,18 +65,19 @@ ashare_search(keyword="apple")
 
 ### 2. ashare_get_quote - 获取K线行情
 
-获取单只股票的K线数据，支持多种周期。
+获取单只股票的K线数据，支持多种周期，可同时生成K线图。
 
 **参数（JSON）：**
 - `code` (string, 必填): 证券代码
 - `frequency` (string, 可选): K线周期，默认 `1d`
 - `count` (int, 可选): K线数量，默认 `10`，最大 `500`
 - `end_date` (string, 可选): 结束日期，格式 `YYYY-MM-DD`
+- `chart` (bool, 可选): 是否生成K线图，默认 `true`
 
 **示例调用：**
 ```
 ashare_get_quote(params={"code": "sh600519", "frequency": "1d", "count": 10})
-ashare_get_quote(params={"code": "hk00700", "frequency": "60m", "count": 20})
+ashare_get_quote(params={"code": "hk00700", "frequency": "60m", "count": 20, "chart": false})
 ashare_get_quote(params={"code": "sz002594", "frequency": "1w", "count": 5})
 ```
 
@@ -90,7 +91,23 @@ ashare_get_quote(params={"code": "sz002594", "frequency": "1w", "count": 5})
 | 2026-07-02 | 1520.00 | 1510.00 | 1525.00 | 1500.00 | 10,234,567 |
 
 **最新价**: 1510.00 | **最高**: 1530.00 | **最低**: 1490.00
+
+---
+
+### sh600519 K线图
+
+![K线图](https://iili.io/xxxxx.png)
+
+**图片链接**: https://iili.io/xxxxx.png
 ```
+
+**图表特性（当chart=true时）：**
+- 深色主题（#1a1a2e 背景）
+- K线 + 涨跌颜色（红涨绿跌）
+- MA5（橙色）+ MA10（紫色）均线
+- 成交量柱状图
+- 自动上传到图床
+- 分辨率 150 DPI
 
 ---
 
@@ -289,3 +306,12 @@ server.py 包含自动依赖安装逻辑，启动时会检查并安装缺失的�
 - **港股**: 使用东方财富 API + 腾讯股票 API
 - **美股**: 使用 AkShare 库
 - **搜索**: 使用新浪财经（A股）+ 东方财富（港股/美股）
+
+### 图表生成
+
+使用 matplotlib + mplfinance 生成专业K线图，支持：
+- 深色主题
+- 涨跌颜色（红涨绿跌）
+- 均线（MA5、MA10）
+- 成交量柱状图
+- 自动上传到图床
