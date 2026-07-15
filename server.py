@@ -34,7 +34,10 @@ _ensure_deps()
 
 import json
 import re
+import time
+import random
 import datetime
+import threading
 from typing import Optional, Tuple
 from enum import Enum
 
@@ -55,6 +58,52 @@ except ImportError:
 # Initialize MCP server
 mcp = FastMCP("ashare_mcp")
 
+# ======================== 东方财富 API 限流与重试 ========================
+
+_EM_RATE_INTERVAL = 0.6
+_em_last_request_time = 0.0
+_em_lock = threading.Lock()
+
+_EM_USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:139.0) Gecko/20100101 Firefox/139.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
+]
+
+
+def _em_rate_wait():
+    global _em_last_request_time
+    with _em_lock:
+        now = time.time()
+        elapsed = now - _em_last_request_time
+        if elapsed < _EM_RATE_INTERVAL:
+            time.sleep(_EM_RATE_INTERVAL - elapsed)
+        _em_last_request_time = time.time()
+
+
+def _em_fetch_json(url: str, max_retries: int = 2) -> Optional[dict]:
+    for attempt in range(max_retries + 1):
+        _em_rate_wait()
+        try:
+            result = subprocess.run(
+                [
+                    'curl.exe', '-s', '--connect-timeout', '10',
+                    '-H', f'User-Agent: {random.choice(_EM_USER_AGENTS)}',
+                    '-H', 'Referer: https://quote.eastmoney.com',
+                    url,
+                ],
+                capture_output=True, text=True, timeout=15
+            )
+            if result.returncode == 0 and result.stdout:
+                data = json.loads(result.stdout.lstrip('\ufeff'))
+                return data
+        except Exception:
+            pass
+        if attempt < max_retries:
+            time.sleep(1.0 * (attempt + 1))
+    return None
+
 # ======================== HK Stock Support ========================
 
 def _get_hk_price(code: str, count: int = 10, frequency: str = "1d") -> Tuple[Optional[pd.DataFrame], bool]:
@@ -66,34 +115,27 @@ def _get_hk_price(code: str, count: int = 10, frequency: str = "1d") -> Tuple[Op
     if frequency in ("1m", "5m", "15m", "30m", "60m"):
         freq_map = {"1m": "1", "5m": "5", "15m": "15", "30m": "30", "60m": "60"}
         period = freq_map.get(frequency, "60")
-        try:
-            url = f"https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt={period}&fqt=0&secid=128.{clean_code}&beg=0&end=20500000"
-            result = subprocess.run(
-                ['curl.exe', '-s', '--connect-timeout', '10', '-H', 'User-Agent: Mozilla/5.0', '-H', 'Referer: https://quote.eastmoney.com', url],
-                capture_output=True, text=True, timeout=15
-            )
-            if result.returncode == 0 and result.stdout:
-                data = json.loads(result.stdout.lstrip('\ufeff'))
-                klines = data.get('data', {}).get('klines', [])
-                if klines:
-                    rows = []
-                    for k in klines:
-                        parts = k.split(',')
-                        rows.append({
-                            "time": pd.to_datetime(parts[0]),
-                            "open": float(parts[1]),
-                            "close": float(parts[2]),
-                            "high": float(parts[3]),
-                            "low": float(parts[4]),
-                            "volume": float(parts[5])
-                        })
-                    df = pd.DataFrame(rows)
-                    df.set_index("time", inplace=True)
-                    df.index.name = ""
-                    df = df.tail(count)
-                    return df, False
-        except Exception:
-            pass
+        url = f"https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt={period}&fqt=0&secid=128.{clean_code}&beg=0&end=20500000"
+        data = _em_fetch_json(url)
+        if data:
+            klines = data.get('data', {}).get('klines', [])
+            if klines:
+                rows = []
+                for k in klines:
+                    parts = k.split(',')
+                    rows.append({
+                        "time": pd.to_datetime(parts[0]),
+                        "open": float(parts[1]),
+                        "close": float(parts[2]),
+                        "high": float(parts[3]),
+                        "low": float(parts[4]),
+                        "volume": float(parts[5])
+                    })
+                df = pd.DataFrame(rows)
+                df.set_index("time", inplace=True)
+                df.index.name = ""
+                df = df.tail(count)
+                return df, False
         # 失败则回退到日线
         is_fallback = True
         frequency = "1d"
@@ -237,34 +279,30 @@ def _get_us_price(code: str, count: int = 10, frequency: str = "1d") -> Tuple[Op
     if frequency in ("1m", "5m", "15m", "30m", "60m"):
         freq_map = {"1m": "1", "5m": "5", "15m": "15", "30m": "30", "60m": "60"}
         period = freq_map.get(frequency, "60")
-        try:
-            url = f"https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt={period}&fqt=0&secid=105.{code}&beg=0&end=20500000"
-            result = subprocess.run(
-                ['curl.exe', '-s', '--connect-timeout', '10', '-H', 'User-Agent: Mozilla/5.0', '-H', 'Referer: https://quote.eastmoney.com', url],
-                capture_output=True, text=True, timeout=15
-            )
-            if result.returncode == 0 and result.stdout:
-                data = json.loads(result.stdout.lstrip('\ufeff'))
-                klines = data.get('data', {}).get('klines', [])
-                if klines:
-                    rows = []
-                    for k in klines:
-                        parts = k.split(',')
-                        rows.append({
-                            "time": pd.to_datetime(parts[0]),
-                            "open": float(parts[1]),
-                            "close": float(parts[2]),
-                            "high": float(parts[3]),
-                            "low": float(parts[4]),
-                            "volume": float(parts[5])
-                        })
-                    df = pd.DataFrame(rows)
-                    df.set_index("time", inplace=True)
-                    df.index.name = ""
-                    df = df.tail(count)
-                    return df, False
-        except Exception:
-            pass
+        url = f"https://push2his.eastmoney.com/api/qt/stock/kline/get?fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt={period}&fqt=0&secid=105.{code}&beg=0&end=20500000"
+        data = _em_fetch_json(url)
+        if data:
+            klines = data.get('data', {}).get('klines', [])
+            if klines:
+                rows = []
+                for k in klines:
+                    parts = k.split(',')
+                    rows.append({
+                        "time": pd.to_datetime(parts[0]),
+                        "open": float(parts[1]),
+                        "close": float(parts[2]),
+                        "high": float(parts[3]),
+                        "low": float(parts[4]),
+                        "volume": float(parts[5])
+                    })
+                df = pd.DataFrame(rows)
+                df.set_index("time", inplace=True)
+                df.index.name = ""
+                df = df.tail(count)
+                return df, False
+        # 失败则回退到日线
+        is_fallback = True
+        frequency = "1d"
         # 失败则回退到日线
         is_fallback = True
         frequency = "1d"
@@ -335,6 +373,10 @@ class StockQuoteInput(BaseModel):
     end_date: Optional[str] = Field(
         default=None,
         description="结束日期，格式 YYYY-MM-DD，默认今天。用于获取历史数据"
+    )
+    chart: bool = Field(
+        default=True,
+        description="是否同时生成K线图"
     )
 
 
@@ -529,6 +571,88 @@ async def ashare_search(keyword: str) -> str:
     return "\n".join(lines)
 
 
+def _generate_chart(df: pd.DataFrame, code: str, frequency: str, is_fallback: bool) -> str:
+    """生成K线图并返回图片链接（复用已获取的DataFrame）"""
+    import io
+    import base64
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import matplotlib.font_manager as fm
+    import matplotlib.ticker as ticker
+    import mplfinance as mpf
+
+    font_path = None
+    for f in fm.fontManager.ttflist:
+        if 'SimHei' in f.name or 'Microsoft YaHei' in f.name:
+            font_path = f.fname
+            break
+    if font_path:
+        plt.rcParams['font.family'] = fm.FontProperties(fname=font_path).get_name()
+    plt.rcParams['axes.unicode_minus'] = False
+
+    df_plot = df.rename(columns={'open': 'Open', 'high': 'High', 'low': 'Low', 'close': 'Close', 'volume': 'Volume'})
+
+    stock_name = code
+    try:
+        if _is_hk_stock(code):
+            rt = _get_hk_realtime(code)
+            if rt and rt.get('name'): stock_name = rt['name']
+        elif _is_us_stock(code):
+            rt = _get_us_realtime(code)
+            if rt and rt.get('name'): stock_name = rt['name']
+        else:
+            resp = requests.get(f"http://suggest3.sinajs.cn/suggest/type=11,12&key={code}", headers={"Referer": "http://finance.sina.com.cn"}, timeout=3)
+            resp.encoding = "gbk"
+            text = resp.text.strip()
+            if '="' in text:
+                parts = text.split('="')[1].rstrip('";').split(",")
+                if len(parts) >= 5 and parts[4]: stock_name = parts[4]
+    except Exception:
+        pass
+
+    title = f'{stock_name}({code}) {_get_freq_label(frequency)} K线图'
+    mc = mpf.make_marketcolors(up='#ef5350', down='#26a69a', edge={'up': '#ef5350', 'down': '#26a69a'}, wick={'up': '#ef5350', 'down': '#26a69a'}, volume={'up': '#ef535099', 'down': '#26a69a99'}, ohlc='i')
+    style = mpf.make_mpf_style(marketcolors=mc, figcolor='white', facecolor='white', edgecolor='#cccccc', gridcolor='#e8e8e8', gridstyle='-', rc={'font.size': 11, 'font.family': 'SimHei', 'axes.labelcolor': '#222222', 'axes.edgecolor': '#999999', 'xtick.color': '#333333', 'ytick.color': '#333333', 'axes.titlesize': 16, 'axes.titleweight': 'bold', 'axes.titlecolor': '#111111', 'figure.facecolor': 'white'})
+
+    buf = io.BytesIO()
+    add_plots = []
+    if len(df_plot) >= 5: add_plots.append(mpf.make_addplot(df_plot['Close'].rolling(5).mean(), color='#ffaa00', width=1))
+    if len(df_plot) >= 10: add_plots.append(mpf.make_addplot(df_plot['Close'].rolling(10).mean(), color='#ff66ff', width=1))
+
+    plot_kwargs = dict(type='candle', style=style, title=title, volume=True, figsize=(14, 8), returnfig=True)
+    if add_plots: plot_kwargs['addplot'] = add_plots
+    fig, axes = mpf.plot(df_plot, **plot_kwargs)
+
+    axes[0].set_ylabel('价格', fontsize=11, color='#333333')
+    axes[2].set_ylabel('成交量', fontsize=11, color='#333333')
+
+    date_index = df_plot.index
+    def format_date(x, pos):
+        idx = int(round(x))
+        if 0 <= idx < len(date_index):
+            dt = date_index[idx]
+            return dt.strftime('%Y-%m-%d %H:%M') if frequency in ("1m", "5m", "15m", "30m", "60m") else dt.strftime('%Y-%m-%d')
+        return ''
+
+    axes[0].xaxis.set_major_formatter(ticker.FuncFormatter(format_date))
+    axes[2].xaxis.set_major_formatter(ticker.FuncFormatter(format_date))
+    fig.autofmt_xdate(rotation=30)
+
+    fig.savefig(buf, format='png', dpi=150, bbox_inches='tight', facecolor='white', edgecolor='none')
+    buf.seek(0)
+    plt.close(fig)
+
+    img_b64 = base64.b64encode(buf.read()).decode()
+    resp = requests.post('https://freeimage.host/api/1/upload', data={'key': '6d207e02198a847aa98d0a2a901485a5', 'source': img_b64, 'format': 'json'}, timeout=30)
+    result = resp.json()
+    if result.get('status_code') == 200:
+        img_url = result['image']['url']
+        warning = "\n\n⚠️ 注意: 分钟线数据获取失败，已回退到日线数据" if is_fallback else ""
+        return f"![K线图]({img_url})\n\n**图片链接**: {img_url}{warning}"
+    return f"Error: 图片上传失败 - {result.get('error', {}).get('message', '未知错误')}"
+
+
 @mcp.tool(
     name="ashare_get_quote",
     annotations={
@@ -563,6 +687,9 @@ async def ashare_get_quote(params: StockQuoteInput) -> str:
         result = _format_df_markdown(df, code, freq_label)
         if is_fallback:
             result += "\n\n⚠️ 注意: 分钟线数据获取失败，已回退到日线数据"
+        if params.chart and df is not None and not df.empty:
+            chart_result = _generate_chart(df, code, params.frequency.value, is_fallback)
+            result += "\n\n---\n\n" + chart_result
         return result
     except Exception as e:
         return f"Error: 获取行情失败 - {type(e).__name__}: {str(e)}\n请检查证券代码是否正确，以及网络连接是否正常。"
@@ -730,198 +857,6 @@ async def ashare_compare(codes: str, count: int = 5) -> str:
             sections.append(f"### {code}: 获取失败 - {str(e)}")
 
     return "\n\n---\n\n".join(sections)
-
-
-@mcp.tool(
-    name="ashare_chart",
-    annotations={
-        "title": "生成股票K线图",
-        "readOnlyHint": True,
-        "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": True
-    }
-)
-async def ashare_chart(code: str, count: int = 30, frequency: str = "1d") -> str:
-    """生成K线图并返回图片链接。
-    code: A股sh600519, 港股hk00700, 美股AAPL
-    count: K线数量, 1-500, 默认30
-    frequency: 1m, 5m, 15m, 30m, 60m, 1d(默认), 1w, 1M
-    """
-    import io
-    import base64
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    import matplotlib.font_manager as fm
-    import mplfinance as mpf
-
-    # 设置中文字体
-    font_path = None
-    for f in fm.fontManager.ttflist:
-        if 'SimHei' in f.name or 'Microsoft YaHei' in f.name:
-            font_path = f.fname
-            break
-    if font_path:
-        prop = fm.FontProperties(fname=font_path)
-        plt.rcParams['font.family'] = prop.get_name()
-    plt.rcParams['axes.unicode_minus'] = False
-
-    try:
-        # 获取数据
-        is_fallback = False
-        if _is_hk_stock(code):
-            df, is_fallback = _get_hk_price(code, count=count, frequency=frequency)
-        elif _is_us_stock(code):
-            df, is_fallback = _get_us_price(code, count=count, frequency=frequency)
-        else:
-            df = get_price(code=code, frequency=frequency, count=count)
-
-        if df is None or df.empty:
-            return f"Error: 未获取到 {code} 的数据"
-
-        # mplfinance 需要列名首字母大写
-        df = df.rename(columns={
-            'open': 'Open', 'high': 'High', 'low': 'Low',
-            'close': 'Close', 'volume': 'Volume'
-        })
-
-        # 获取股票名称
-        stock_name = code
-        try:
-            if _is_hk_stock(code):
-                rt = _get_hk_realtime(code)
-                if rt and rt.get('name'):
-                    stock_name = rt['name']
-            elif _is_us_stock(code):
-                rt = _get_us_realtime(code)
-                if rt and rt.get('name'):
-                    stock_name = rt['name']
-            else:
-                search_url = f"http://suggest3.sinajs.cn/suggest/type=11,12&key={code}"
-                resp = requests.get(search_url, headers={"Referer": "http://finance.sina.com.cn"}, timeout=3)
-                resp.encoding = "gbk"
-                text = resp.text.strip()
-                if '="' in text:
-                    raw = text.split('="')[1].rstrip('";')
-                    parts = raw.split(",")
-                    if len(parts) >= 5 and parts[4]:
-                        stock_name = parts[4]
-        except Exception:
-            pass
-
-        freq_label = _get_freq_label(frequency)
-        title = f'{stock_name}({code}) {freq_label} K线图'
-
-        # 自定义样式 - 全白背景
-        mc = mpf.make_marketcolors(
-            up='#ef5350', down='#26a69a',
-            edge={'up': '#ef5350', 'down': '#26a69a'},
-            wick={'up': '#ef5350', 'down': '#26a69a'},
-            volume={'up': '#ef535099', 'down': '#26a69a99'},
-            ohlc='i',
-        )
-        style = mpf.make_mpf_style(
-            marketcolors=mc,
-            figcolor='white',
-            facecolor='white',
-            edgecolor='#cccccc',
-            gridcolor='#e8e8e8',
-            gridstyle='-',
-            rc={
-                'font.size': 11,
-                'font.family': 'SimHei',
-                'axes.labelcolor': '#222222',
-                'axes.edgecolor': '#999999',
-                'xtick.color': '#333333',
-                'ytick.color': '#333333',
-                'axes.titlesize': 16,
-                'axes.titleweight': 'bold',
-                'axes.titlecolor': '#111111',
-                'figure.facecolor': 'white',
-            }
-        )
-
-        # 保存到内存
-        buf = io.BytesIO()
-
-        # 添加均线
-        add_plots = []
-        if len(df) >= 5:
-            ma5 = df['Close'].rolling(5).mean()
-            add_plots.append(mpf.make_addplot(ma5, color='#ffaa00', width=1, label='MA5'))
-        if len(df) >= 10:
-            ma10 = df['Close'].rolling(10).mean()
-            add_plots.append(mpf.make_addplot(ma10, color='#ff66ff', width=1, label='MA10'))
-
-        if add_plots:
-            fig, axes = mpf.plot(
-                df,
-                type='candle',
-                style=style,
-                title=title,
-                volume=True,
-                addplot=add_plots,
-                figsize=(14, 8),
-                returnfig=True,
-            )
-        else:
-            fig, axes = mpf.plot(
-                df,
-                type='candle',
-                style=style,
-                title=title,
-                volume=True,
-                figsize=(14, 8),
-                returnfig=True,
-            )
-
-        # 设置中文标签和x轴时间格式
-        axes[0].set_ylabel('价格', fontsize=11, color='#333333')
-        axes[2].set_ylabel('成交量', fontsize=11, color='#333333')
-
-        # 用FuncFormatter正确显示时间
-        date_index = df.index
-        def format_date(x, pos):
-            idx = int(round(x))
-            if 0 <= idx < len(date_index):
-                dt = date_index[idx]
-                if frequency in ("1m", "5m", "15m", "30m", "60m"):
-                    return dt.strftime('%Y-%m-%d %H:%M')
-                else:
-                    return dt.strftime('%Y-%m-%d')
-            return ''
-
-        import matplotlib.ticker as ticker
-        axes[0].xaxis.set_major_formatter(ticker.FuncFormatter(format_date))
-        axes[2].xaxis.set_major_formatter(ticker.FuncFormatter(format_date))
-        fig.autofmt_xdate(rotation=30)
-
-        fig.savefig(buf, format='png', dpi=150, bbox_inches='tight', facecolor='white', edgecolor='none')
-        buf.seek(0)
-        import matplotlib.pyplot as plt
-        plt.close(fig)
-
-        # 上传到图床
-        img_b64 = base64.b64encode(buf.read()).decode()
-        upload_url = 'https://freeimage.host/api/1/upload'
-        data = {
-            'key': '6d207e02198a847aa98d0a2a901485a5',
-            'source': img_b64,
-            'format': 'json'
-        }
-        resp = requests.post(upload_url, data=data, timeout=30)
-        result = resp.json()
-
-        if result.get('status_code') == 200:
-            img_url = result['image']['url']
-            warning = "\n\n⚠️ 注意: 分钟线数据获取失败，已回退到日线数据" if is_fallback else ""
-            return f"### {code} K线图\n\n![K线图]({img_url})\n\n**图片链接**: {img_url}{warning}"
-        else:
-            return f"Error: 图片上传失败 - {result.get('error', {}).get('message', '未知错误')}"
-
-    except Exception as e:
-        return f"Error: 生成图表失败 - {type(e).__name__}: {str(e)}"
 
 
 if __name__ == "__main__":

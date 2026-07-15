@@ -82,3 +82,4 @@ test_*.jpg
 
 # MiMoCode
 .mimocode/
+.codegraph/
