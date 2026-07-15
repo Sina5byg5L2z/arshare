@@ -1,6 +1,6 @@
 # Ashare MCP Server
 
-A股/港股/美股股票行情数据 MCP Server，基于 [Ashare](https://github.com/mpquant/Ashare) 封装，支持搜索、K线、实时行情、K线图生成。
+A股/港股/美股股票行情数据 MCP Server，基于 [Ashare](https://github.com/mpquant/Ashare) 封装，支持搜索、K线、实时行情、多股票对比。
 
 ## 功能概览
 
@@ -11,7 +11,6 @@ A股/港股/美股股票行情数据 MCP Server，基于 [Ashare](https://github
 | `ashare_batch_quote` | 批量获取行情摘要 | A股+港股+美股 |
 | `ashare_get_realtime` | 获取实时价格 | A股+港股+美股 |
 | `ashare_compare` | 多股票行情对比 | A股+港股+美股 |
-| `ashare_chart` | 生成K线图并返回图片链接 | A股+港股+美股 |
 
 ## 安装
 
@@ -195,39 +194,6 @@ ashare_compare(codes="sh600519,sz002594,hk00700", count=5)
 
 ---
 
-### 6. ashare_chart - 生成K线图
-
-生成股票K线图（含均线+成交量），上传到图床，返回图片链接。
-
-**参数：**
-- `code` (string, 必填): 证券代码
-- `count` (int, 可选): K线数量，默认 `30`
-- `frequency` (string, 可选): 周期，默认 `1d`
-
-**示例调用：**
-```
-ashare_chart(code="sh600519", count=30, frequency="1d")
-ashare_chart(code="hk00700", count=60, frequency="1w")
-```
-
-**返回格式：**
-```markdown
-### sh600519 K线图
-
-![K线图](https://iili.io/xxxxx.png)
-
-**图片链接**: https://iili.io/xxxxx.png
-```
-
-**图表特性：**
-- 深色主题（#1a1a2e 背景）
-- K线 + 涨跌颜色（红涨绿跌）
-- MA5（橙色）+ MA10（紫色）均线
-- 成交量柱状图
-- 分辨率 150 DPI
-
----
-
 ## 证券代码格式
 
 ### A股
@@ -303,7 +269,7 @@ python D:/code/stock/ashare_mcp/server.py
 
 ```
 ashare_mcp/
-├── server.py          # MCP Server 主文件（6个工具）
+├── server.py          # MCP Server 主文件（5个工具）
 ├── Ashare.py          # Ashare 行情库（A股数据源）
 ├── requirements.txt   # Python 依赖
 ├── start.bat          # Windows 启动脚本（自动安装依赖）
@@ -323,12 +289,3 @@ server.py 包含自动依赖安装逻辑，启动时会检查并安装缺失的�
 - **港股**: 使用东方财富 API + 腾讯股票 API
 - **美股**: 使用 AkShare 库
 - **搜索**: 使用新浪财经（A股）+ 东方财富（港股/美股）
-
-### 图表生成
-
-使用 matplotlib + mplfinance 生成专业K线图，支持：
-- 深色主题
-- 涨跌颜色（红涨绿跌）
-- 均线（MA5、MA10）
-- 成交量柱状图
-- 自动上传到图床
